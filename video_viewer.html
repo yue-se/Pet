@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>ESP32 Video Stream</title>
+    <style>
+        body { background: #1a1a2e; color: #eee; font-family: monospace; text-align: center; margin: 0; padding: 20px; }
+        h2 { margin-bottom: 10px; }
+        #status { color: #ff6b6b; margin-bottom: 10px; }
+        #status.connected { color: #51cf66; }
+        #frame { max-width: 100%; border: 1px solid #333; }
+        #info { margin-top: 10px; color: #888; }
+    </style>
+</head>
+<body>
+    <h2>ESP32 视频监控</h2>
+    <div id="status">连接中...</div>
+    <canvas id="frame" width="320" height="240"></canvas>
+    <div id="info">帧数: 0 | 大小: 0 KB</div>
+
+    <script>
+        const canvas = document.getElementById('frame');
+        const ctx = canvas.getContext('2d');
+        const statusEl = document.getElementById('status');
+        const infoEl = document.getElementById('info');
+        let frameCount = 0;
+
+        function connect() {
+            const host = location.hostname || 'localhost';
+            const ws = new WebSocket('ws://' + host + ':8765');
+
+            ws.onopen = () => {
+                statusEl.textContent = '已连接';
+                statusEl.className = 'connected';
+                // 发一条文本让服务器知道我是浏览器
+                ws.send('browser');
+            };
+
+            ws.onmessage = (e) => {
+                const blob = new Blob([e.data], {type: 'image/jpeg'});
+                const url = URL.createObjectURL(blob);
+                const img = new Image();
+                img.onload = () => {
+                    canvas.width = img.width;
+                    canvas.height = img.height;
+                    ctx.drawImage(img, 0, 0);
+                    URL.revokeObjectURL(url);
+                    frameCount++;
+                    const sizeKB = (e.data.byteLength / 1024).toFixed(1);
+                    infoEl.textContent = `帧数: ${frameCount} | 大小: ${sizeKB} KB`;
+                };
+                img.src = url;
+            };
+
+            ws.onclose = () => {
+                statusEl.textContent = '已断开，3秒后重连...';
+                statusEl.className = '';
+                setTimeout(connect, 3000);
+            };
+
+            ws.onerror = () => ws.close();
+        }
+
+        connect();
+    </script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip install *)",
+      "Bash(python *)",
+      "Bash(netstat -ano)",
+      "Bash(ipconfig)",
+      "Bash(findstr 8080)",
+      "Bash(iconv -f gbk -t utf-8)",
+      "Bash(findstr \"LISTENING\")",
+      "Bash(findstr 8765)",
+      "Bash(tasklist)",
+      "Bash(findstr python *)",
+      "Bash(findstr ESTABLISHED)",
+      "Bash(taskkill *)",
+      "Bash(start *)",
+      "Bash(git -C \"E:/A_program/ESP32-s3/Pet/Pet\" status)"
+    ]
+  }
+}

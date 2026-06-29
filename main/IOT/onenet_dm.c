@@ -7,6 +7,7 @@
 #include "BSP/pump.h"
 #include "BSP/servo.h"
 #include "BSP/camera_driver.h"
+#include "mqtt_protocol.h"
 #include "esp_log.h"
 
 
@@ -98,7 +99,7 @@ void onenet_property_handle(cJSON* property_js)
         }
         else if (strcmp(key, "on_off") == 0 && cJSON_IsBool(item)) {
         bool val = cJSON_IsTrue(item);
-        if (val) servo1_set_angle(60);
+        if (val) mqtt_start_feed();
         else     servo1_set_angle(0);
         }
         else if (strcmp(key, "toy") == 0 && cJSON_IsBool(item)) {

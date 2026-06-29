@@ -35,24 +35,32 @@ static struct {
     device_state_t state;
     SemaphoreHandle_t mutex;
     char request_id[64];
+    TickType_t busy_since;   // 进入忙状态的时间戳
 } g_device = {
     .state = DEVICE_IDLE,
     .mutex = NULL,
     .request_id = "",
+    .busy_since = 0,
 };
 
-// 尝试切换到新状态，如果当前是 IDLE 则成功
-// 返回 true 表示成功，false 表示设备忙
 static bool device_try_start(device_state_t new_state, const char *request_id) {
     if (!g_device.mutex) return false;
 
     if (xSemaphoreTake(g_device.mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         if (g_device.state != DEVICE_IDLE) {
-            ESP_LOGW(TAG, "设备忙（%s），拒绝 %s", state_names[g_device.state], state_names[new_state]);
-            xSemaphoreGive(g_device.mutex);
-            return false;
+            // 安全超时：忙状态超过 60 秒自动重置（防止任务崩溃导致永久卡死）
+            if (xTaskGetTickCount() - g_device.busy_since > pdMS_TO_TICKS(60000)) {
+                ESP_LOGW(TAG, "设备忙超时（%s），强制重置", state_names[g_device.state]);
+                g_device.state = DEVICE_IDLE;
+                g_device.request_id[0] = '\0';
+            } else {
+                ESP_LOGW(TAG, "设备忙（%s），拒绝 %s", state_names[g_device.state], state_names[new_state]);
+                xSemaphoreGive(g_device.mutex);
+                return false;
+            }
         }
         g_device.state = new_state;
+        g_device.busy_since = xTaskGetTickCount();
         strncpy(g_device.request_id, request_id ? request_id : "", sizeof(g_device.request_id) - 1);
         g_device.request_id[sizeof(g_device.request_id) - 1] = '\0';
         xSemaphoreGive(g_device.mutex);
@@ -90,7 +98,7 @@ void mqtt_publish_ack(const char *request_id, int status) {
     cJSON_AddNumberToObject(root, "status", status);
     char *payload = cJSON_PrintUnformatted(root);
     if (payload) {
-        esp_mqtt_client_publish(mqtt_client, TOPIC_ACK, payload, 0, 1, 0);
+        esp_mqtt_client_publish(mqtt_client, TOPIC_ACK, payload, 0, 1, 1);
         ESP_LOGI(TAG, "ACK sent: request_id=%s, status=%d", request_id, status);
         free(payload);
     }
@@ -132,6 +140,8 @@ bool mqtt_is_connected(void) {
 }
 
 // ==================== 投喂任务（事件驱动） ====================
+
+#define DEFAULT_FEED_GRAMS  20.0   // OneNET on_off 默认投喂量
 typedef struct {
     double target_grams;
     char request_id[64];
@@ -140,9 +150,6 @@ typedef struct {
 static void feed_task(void *pvParameters) {
     feed_task_params_t *params = (feed_task_params_t *)pvParameters;
     double target = params->target_grams;
-    char req_id[64];
-    strncpy(req_id, params->request_id, sizeof(req_id) - 1);
-    req_id[sizeof(req_id) - 1] = '\0';
     free(params);
 
     ESP_LOGI(TAG, "投喂任务启动: 目标 %.1f g", target);
@@ -199,18 +206,23 @@ static void feed_task(void *pvParameters) {
 
     if (reached) {
         ESP_LOGI(TAG, "投喂达标，关闭投喂口");
-        mqtt_publish_ack(req_id, 1);   // status=1: 成功
     } else if (empty_hopper) {
         ESP_LOGW(TAG, "储粮仓无粮，关闭投喂口");
-        mqtt_publish_ack(req_id, 2);   // status=2: 无粮
     } else {
         ESP_LOGW(TAG, "投喂超时（30s），已强制关闭");
-        mqtt_publish_ack(req_id, 0);   // status=0: 超时失败
     }
 
     device_finish();
     ESP_LOGI(TAG, "投喂任务结束");
     vTaskDelete(NULL);
+}
+
+void mqtt_start_feed(void) {
+    feed_task_params_t *params = malloc(sizeof(feed_task_params_t));
+    if (!params) return;
+    params->target_grams = DEFAULT_FEED_GRAMS;
+    params->request_id[0] = '\0';
+    xTaskCreate(feed_task, "feed_task", 4096, params, PRIO_FEED, NULL);
 }
 
 // ==================== 喂水任务（异步，不阻塞 MQTT） ====================
@@ -222,9 +234,6 @@ typedef struct {
 static void water_task(void *pvParameters) {
     water_task_params_t *params = (water_task_params_t *)pvParameters;
     int seconds = params->seconds;
-    char req_id[64];
-    strncpy(req_id, params->request_id, sizeof(req_id) - 1);
-    req_id[sizeof(req_id) - 1] = '\0';
     free(params);
 
     ESP_LOGI(TAG, "喂水任务启动: %d 秒", seconds);
@@ -234,7 +243,6 @@ static void water_task(void *pvParameters) {
     pump_set_state(false);
 
     ESP_LOGI(TAG, "喂水完成");
-    mqtt_publish_ack(req_id, 1);
 
     device_finish();
     vTaskDelete(NULL);
@@ -251,9 +259,6 @@ static void play_task(void *pvParameters) {
     char action[16];
     strncpy(action, params->action, sizeof(action) - 1);
     action[sizeof(action) - 1] = '\0';
-    char req_id[64];
-    strncpy(req_id, params->request_id, sizeof(req_id) - 1);
-    req_id[sizeof(req_id) - 1] = '\0';
     free(params);
 
     ESP_LOGI(TAG, "逗猫任务启动: %s", action);
@@ -270,8 +275,6 @@ static void play_task(void *pvParameters) {
         vTaskDelay(pdMS_TO_TICKS(300));
         servo2_set_angle(0);
     }
-
-    mqtt_publish_ack(req_id, 1);
 
     device_finish();
     ESP_LOGI(TAG, "逗猫任务结束");
@@ -307,7 +310,6 @@ static void handle_command(const char *payload, int payload_len) {
             double grams = val_js->valuedouble;
             ESP_LOGI(TAG, "投喂目标: %.2f g", grams);
 
-            // 状态检查：防重入
             if (!device_try_start(DEVICE_FEEDING, request_id)) {
                 mqtt_publish_ack(request_id, 0);
                 cJSON_Delete(root);
@@ -321,12 +323,12 @@ static void handle_command(const char *payload, int payload_len) {
                 params->request_id[sizeof(params->request_id) - 1] = '\0';
 
                 if (xTaskCreate(feed_task, "feed_task", 4096, params, PRIO_FEED, NULL) == pdPASS) {
+                    mqtt_publish_ack(request_id, 1);  // 立刻回 ACK
                     cJSON_Delete(root);
-                    return;  // ACK 由任务发
+                    return;
                 }
                 free(params);
             }
-            // 任务创建失败，回退状态
             device_finish();
             mqtt_publish_ack(request_id, 0);
         } else {
@@ -354,8 +356,9 @@ static void handle_command(const char *payload, int payload_len) {
                 params->request_id[sizeof(params->request_id) - 1] = '\0';
 
                 if (xTaskCreate(water_task, "water_task", 2048, params, PRIO_FEED, NULL) == pdPASS) {
+                    mqtt_publish_ack(request_id, 1);  // 立刻回 ACK
                     cJSON_Delete(root);
-                    return;  // ACK 由任务发
+                    return;
                 }
                 free(params);
             }
@@ -387,9 +390,10 @@ static void handle_command(const char *payload, int payload_len) {
                 strncpy(params->request_id, request_id ? request_id : "", sizeof(params->request_id) - 1);
                 params->request_id[sizeof(params->request_id) - 1] = '\0';
 
-                if (xTaskCreate(play_task, "play_task", 2048, params, PRIO_FEED, NULL) == pdPASS) {
+                if (xTaskCreate(play_task, "play_task", 4096, params, PRIO_FEED, NULL) == pdPASS) {
+                    mqtt_publish_ack(request_id, 1);  // 立刻回 ACK
                     cJSON_Delete(root);
-                    return;  // ACK 由任务发
+                    return;
                 }
                 free(params);
             }

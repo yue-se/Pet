@@ -32,4 +32,7 @@ bool mqtt_is_connected(void);
 // 设备状态查询（0=空闲, 1=投喂中, 2=喂水中, 3=逗猫中）
 int device_get_state(void);
 
+// OneNET 等外部模块触发投喂（使用默认投喂量）
+void mqtt_start_feed(void);
+
 #endif

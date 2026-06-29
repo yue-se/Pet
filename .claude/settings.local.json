@@ -14,7 +14,10 @@
       "Bash(findstr ESTABLISHED)",
       "Bash(taskkill *)",
       "Bash(start *)",
-      "Bash(git -C \"E:/A_program/ESP32-s3/Pet/Pet\" status)"
+      "Bash(git -C \"E:/A_program/ESP32-s3/Pet/Pet\" status)",
+      "Bash(python3 -c ' *)",
+      "Bash(powershell *)",
+      "Bash(sed 's/<[^>]*>//g')"
     ]
   }
 }

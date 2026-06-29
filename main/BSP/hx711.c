@@ -19,7 +19,7 @@ static float weight_threshold = 10.0f;
 static QueueHandle_t weight_queue = NULL;
 
 // ---------- 滤波器 ----------
-#define FILTER_SIZE 5
+#define FILTER_SIZE 3
 static float filter_buf[FILTER_SIZE];
 static int filter_idx = 0;
 static bool filter_full = false;
@@ -112,15 +112,15 @@ long hx711_read(void)
 
     for (int i = 0; i < 24; i++) {
         gpio_set_level(SCK_PIN, 1);
-        esp_rom_delay_us(1);  // HX711 最小 0.1µs，1µs 已有余量
+        esp_rom_delay_us(5);
         data = (data << 1) | gpio_get_level(DT_PIN);
         gpio_set_level(SCK_PIN, 0);
-        esp_rom_delay_us(1);
+        esp_rom_delay_us(5);
     }
 
     // 第 25 个脉冲：设置增益 128
     gpio_set_level(SCK_PIN, 1);
-    esp_rom_delay_us(1);
+    esp_rom_delay_us(5);
     gpio_set_level(SCK_PIN, 0);
 
     data ^= 0x800000;
@@ -149,15 +149,6 @@ void hx711_tare(int times)
     ESP_LOGI(TAG, "去皮完成 (3轮平均, offset=%ld)", offset);
 }
 
-float hx711_get_units(int times)
-{
-    long val = hx711_read_average(times) - offset;
-    float raw = (float)val / hx711_scale;
-    // 保留一位小数
-    raw = (float)((int)(raw * 10 + 0.5)) / 10.0f;
-    return raw;
-}
-
 void hx711_task(void *pv)
 {
     hx711_init();
@@ -168,13 +159,21 @@ void hx711_task(void *pv)
 
     float last_weight = 0.0f;
     while (1) {
-        float raw_weight = hx711_get_units(10);
+        long raw_adc = hx711_read_average(10) - offset;
+        float raw_weight = (float)raw_adc / hx711_scale;
+
+        // 每 5 秒输出一次原始 ADC 值，方便标定校准因子
+        static int dbg_cnt = 0;
+        if (++dbg_cnt >= 16) {  // 300ms * 16 ≈ 5s
+            ESP_LOGI(TAG, "原始ADC=%ld, 当前CAL_FACTOR=%.0f, 重量=%.1fg", raw_adc, hx711_scale, raw_weight);
+            dbg_cnt = 0;
+        }
 
         // 第一级：中位值滤波，剔除脉冲干扰
         float filtered = median_filter(raw_weight);
 
-        // 第二级：一阶低通，平滑抖动（alpha=0.3，响应速度和稳定性平衡）
-        filtered = low_pass_filter(filtered, 0.3f);
+        // 第二级：一阶低通，平滑抖动（alpha=0.5，加快响应）
+        filtered = low_pass_filter(filtered, 0.5f);
 
         // 死区：±2g 内归零，消除微小漂移
         if (filtered > -2.0f && filtered < 2.0f) filtered = 0;

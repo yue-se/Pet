@@ -26,7 +26,7 @@
 esp_err_t mqtt_protocol_start(void);          // 启动MQTT连接（在app_main中调用）
 void mqtt_publish_telemetry(float temp, float hum, float weight, int infrared, float voltage);
 void mqtt_publish_heartbeat(void);
-void mqtt_publish_ack(const char *request_id, int status);
+void mqtt_publish_ack(const char *request_id, int status, const char *cmd);
 bool mqtt_is_connected(void);
 
 // 设备状态查询（0=空闲, 1=投喂中, 2=喂水中, 3=逗猫中）

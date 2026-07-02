@@ -91,15 +91,16 @@ static bool mqtt_connected = false;
 
 // ==================== 辅助函数 ====================
 
-void mqtt_publish_ack(const char *request_id, int status) {
+void mqtt_publish_ack(const char *request_id, int status, const char *cmd) {
     if (!mqtt_connected || !mqtt_client) return;
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "request_id", request_id);
     cJSON_AddNumberToObject(root, "status", status);
+    cJSON_AddStringToObject(root, "cmd", cmd ? cmd : "");
     char *payload = cJSON_PrintUnformatted(root);
     if (payload) {
         esp_mqtt_client_publish(mqtt_client, TOPIC_ACK, payload, 0, 1, 1);
-        ESP_LOGI(TAG, "ACK sent: request_id=%s, status=%d", request_id, status);
+        ESP_LOGI(TAG, "ACK sent: request_id=%s, status=%d, cmd=%s", request_id, status, cmd ? cmd : "");
         free(payload);
     }
     cJSON_Delete(root);
@@ -311,7 +312,7 @@ static void handle_command(const char *payload, int payload_len) {
             ESP_LOGI(TAG, "投喂目标: %.2f g", grams);
 
             if (!device_try_start(DEVICE_FEEDING, request_id)) {
-                mqtt_publish_ack(request_id, 0);
+                mqtt_publish_ack(request_id, 0, "FEED");
                 cJSON_Delete(root);
                 return;
             }
@@ -323,17 +324,17 @@ static void handle_command(const char *payload, int payload_len) {
                 params->request_id[sizeof(params->request_id) - 1] = '\0';
 
                 if (xTaskCreate(feed_task, "feed_task", 4096, params, PRIO_FEED, NULL) == pdPASS) {
-                    mqtt_publish_ack(request_id, 1);  // 立刻回 ACK
+                    mqtt_publish_ack(request_id, 1, "FEED");  // 立刻回 ACK
                     cJSON_Delete(root);
                     return;
                 }
                 free(params);
             }
             device_finish();
-            mqtt_publish_ack(request_id, 0);
+            mqtt_publish_ack(request_id, 0, "FEED");
         } else {
             ESP_LOGE(TAG, "FEED 缺少 value 参数");
-            mqtt_publish_ack(request_id, 0);
+            mqtt_publish_ack(request_id, 0, "FEED");
         }
     }
     // ----- 喂水指令 -----
@@ -344,7 +345,7 @@ static void handle_command(const char *payload, int payload_len) {
             ESP_LOGI(TAG, "喂水持续: %d s", seconds);
 
             if (!device_try_start(DEVICE_WATERING, request_id)) {
-                mqtt_publish_ack(request_id, 0);
+                mqtt_publish_ack(request_id, 0, "WATER");
                 cJSON_Delete(root);
                 return;
             }
@@ -356,17 +357,17 @@ static void handle_command(const char *payload, int payload_len) {
                 params->request_id[sizeof(params->request_id) - 1] = '\0';
 
                 if (xTaskCreate(water_task, "water_task", 2048, params, PRIO_FEED, NULL) == pdPASS) {
-                    mqtt_publish_ack(request_id, 1);  // 立刻回 ACK
+                    mqtt_publish_ack(request_id, 1, "WATER");  // 立刻回 ACK
                     cJSON_Delete(root);
                     return;
                 }
                 free(params);
             }
             device_finish();
-            mqtt_publish_ack(request_id, 0);
+            mqtt_publish_ack(request_id, 0, "WATER");
         } else {
             ESP_LOGE(TAG, "WATER 缺少 value 参数");
-            mqtt_publish_ack(request_id, 0);
+            mqtt_publish_ack(request_id, 0, "WATER");
         }
     }
     // ----- 逗猫棒控制 -----
@@ -378,7 +379,7 @@ static void handle_command(const char *payload, int payload_len) {
             ESP_LOGI(TAG, "逗猫棒: action=%s", action);
 
             if (!device_try_start(DEVICE_PLAYING, request_id)) {
-                mqtt_publish_ack(request_id, 0);
+                mqtt_publish_ack(request_id, 0, "PLAY");
                 cJSON_Delete(root);
                 return;
             }
@@ -391,22 +392,22 @@ static void handle_command(const char *payload, int payload_len) {
                 params->request_id[sizeof(params->request_id) - 1] = '\0';
 
                 if (xTaskCreate(play_task, "play_task", 4096, params, PRIO_FEED, NULL) == pdPASS) {
-                    mqtt_publish_ack(request_id, 1);  // 立刻回 ACK
+                    mqtt_publish_ack(request_id, 1, "PLAY");  // 立刻回 ACK
                     cJSON_Delete(root);
                     return;
                 }
                 free(params);
             }
             device_finish();
-            mqtt_publish_ack(request_id, 0);
+            mqtt_publish_ack(request_id, 0, "PLAY");
         } else {
             ESP_LOGE(TAG, "PLAY 缺少 direction 或 action");
-            mqtt_publish_ack(request_id, 0);
+            mqtt_publish_ack(request_id, 0, "PLAY");
         }
     }
     else {
         ESP_LOGW(TAG, "未知指令: %s", cmd);
-        mqtt_publish_ack(request_id, 0);
+        mqtt_publish_ack(request_id, 0, cmd);
     }
 
     cJSON_Delete(root);

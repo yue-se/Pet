@@ -168,6 +168,14 @@ static void feed_task(void *pvParameters) {
 
     // 等待 HX711 事件队列
     QueueHandle_t weight_queue = hx711_get_event_queue();
+
+    // 清空队列中的旧事件（猫吃饭等产生的历史重量变化），只关心投喂后的增量
+    {
+        float dummy;
+        while (xQueueReceive(weight_queue, &dummy, 0) == pdTRUE) {
+            ESP_LOGI(TAG, "丢弃旧重量事件: %.1f g", dummy);
+        }
+    }
     const TickType_t total_timeout = pdMS_TO_TICKS(30000);    // 总超时 30 秒
     const TickType_t stall_timeout = pdMS_TO_TICKS(10000);    // 无变化超时 10 秒
     TickType_t start_tick = xTaskGetTickCount();

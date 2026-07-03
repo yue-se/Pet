@@ -66,7 +66,7 @@ static float low_pass_filter(float input, float alpha)
 static void init_queue(void)
 {
     if (weight_queue == NULL) {
-        weight_queue = xQueueCreate(5, sizeof(float));
+        weight_queue = xQueueCreate(10, sizeof(float));  // 加大队列，防止喂食期间丢事件
     }
 }
 
@@ -98,6 +98,22 @@ void hx711_init(void)
     ESP_LOGI(TAG, "HX711 初始化完成");
 }
 
+// HX711 超时后复位芯片：连续发 25+ 个时钟脉冲直到 DT 拉高
+static void hx711_reset(void)
+{
+    gpio_set_level(SCK_PIN, 0);
+    esp_rom_delay_us(100);
+    for (int i = 0; i < 30; i++) {
+        gpio_set_level(SCK_PIN, 1);
+        esp_rom_delay_us(5);
+        gpio_set_level(SCK_PIN, 0);
+        esp_rom_delay_us(5);
+        if (gpio_get_level(DT_PIN) == 1 && i >= 24) break;
+    }
+    gpio_set_level(SCK_PIN, 0);
+    esp_rom_delay_us(100);
+}
+
 long hx711_read(void)
 {
     uint32_t data = 0;
@@ -105,7 +121,8 @@ long hx711_read(void)
     while (gpio_get_level(DT_PIN) == 1) {
         esp_rom_delay_us(1);
         if (++timeout > 100000) {
-            ESP_LOGE(TAG, "HX711 read timeout");
+            ESP_LOGE(TAG, "HX711 read timeout, resetting...");
+            hx711_reset();  // ← 复位芯片，恢复就绪状态
             return 0;
         }
     }
@@ -130,11 +147,16 @@ long hx711_read(void)
 long hx711_read_average(int times)
 {
     long sum = 0;
+    int valid = 0;
     for (int i = 0; i < times; i++) {
-        sum += hx711_read();
+        long val = hx711_read();
+        if (val != 0) {  // 跳过超时返回的 0，避免拉低平均值
+            sum += val;
+            valid++;
+        }
         vTaskDelay(pdMS_TO_TICKS(1));
     }
-    return sum / times;
+    return valid > 0 ? sum / valid : 0;
 }
 
 void hx711_tare(int times)
@@ -193,6 +215,7 @@ void hx711_task(void *pv)
             if (xQueueSend(weight_queue, &filtered, 0) != pdTRUE) {
                 ESP_LOGW(TAG, "Weight queue full, dropping event");
             }
+            // 无论队列是否满都更新，防止 diff 累积导致后续误触发
             last_weight = filtered;
             ESP_LOGI(TAG, "重量变化: %.1f g (已触发)", filtered);
         }
